@@ -1,6 +1,13 @@
-set_global_assignment -name SDC_FILE MacQuadra800.sdc
+if {[info exists ch96]} {
+    # template/sys/pll_q17.qip already includes rtl/pll.qip
+    set_global_assignment -name SYSTEMVERILOG_FILE rtl/ch96/quadra_ddr.sv
+} else {
+    set_global_assignment -name SDC_FILE MacQuadra800.sdc
+    set_global_assignment -name QIP_FILE rtl/pll.qip
+    set_global_assignment -name SYSTEMVERILOG_FILE rtl/sdram.sv
+    set_global_assignment -name SYSTEMVERILOG_FILE rtl/sdram_beat32.sv
+}
 set_global_assignment -name SYSTEMVERILOG_FILE MacQuadra800.sv
-set_global_assignment -name QIP_FILE rtl/pll.qip
 set_global_assignment -name VERILOG_FILE rtl/pll_video.v
 set_global_assignment -name QIP_FILE rtl/ap68040/rtl/ap040.qip
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ap68040/experimental/ap040_pipeline_integer.sv
@@ -22,5 +29,3 @@ set_global_assignment -name VERILOG_FILE rtl/scc.v
 set_global_assignment -name VERILOG_FILE rtl/uart/txuart.v
 set_global_assignment -name VERILOG_FILE rtl/uart/rxuart.v
 set_global_assignment -name VERILOG_FILE rtl/dpram.v
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/sdram.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/sdram_beat32.sv

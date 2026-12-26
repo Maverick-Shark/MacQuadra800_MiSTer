@@ -1,0 +1,3 @@
+set ch96 1
+source files.qip
+unset ch96

@@ -4,7 +4,8 @@
 //  Platform memory contract (see rtl/quadra800.sv and verilator/sim.v):
 //  one ack-based beat port with mem_memsel (0 RAM, 1 ROM, 2 VRAM) plus a
 //  registered 1-cycle video scanout port.  Here:
-//   - RAM (32 MB) and ROM (1 MB) live in DDR3 behind a simple bridge —
+//   - RAM (32/64/128 MiB) uses SDRAM on DE10 and DDR3L on Chameleon96.
+//     ROM (1 MiB) lives in DDR on both boards.
 //     the machine's bus FSM already tolerates wait states and the 68040
 //     caches absorb the latency.  ROM writes are acked and discarded
 //     (djMEMC behavior), which also write-protects the ROM region.
@@ -26,7 +27,11 @@
 
 module emu
 (
-	`include "sys/emu_ports.vh"
+`ifdef MISTER_CHAMELEON96
+    `include "template/sys/emu_ports.vh"
+`else
+    `include "sys/emu_ports.vh"
+`endif
 );
 
 ///////// Default values for ports not used in this core /////////
@@ -86,6 +91,7 @@ localparam CONF_STR = {
 `endif
 	"P1O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P1O[13:12],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+`ifndef MISTER_CHAMELEON96
 	"P1-;",
 	"P1-,MT32-pi;",
 	"P1O[35],Use MT32-pi,Yes,No;",
@@ -93,6 +99,7 @@ localparam CONF_STR = {
 	"H2P1O[38:37],Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
 	"H3P1O[41:39],SoundFont,0,1,2,3,4,5,6,7;",
 	"H1P1O[43:42],Show info,No,Yes,LCD-On,LCD-Auto;",
+`endif
 
 	"P2,Input;",
 	"P2-;",
@@ -110,6 +117,7 @@ localparam CONF_STR = {
 	"-;",
 	"h0-,Changes pending;",
 	"R[0],Apply and reset;",
+`ifndef MISTER_CHAMELEON96
 	// "Show Info = Yes" popup strings, indexed 1-based by mt32_info_disp
 	"I,",
 	"MT32-pi: SoundFont #0,",
@@ -124,6 +132,7 @@ localparam CONF_STR = {
 	"MT32-pi: MT-32 v2,",
 	"MT32-pi: CM-32L,",
 	"MT32-pi: Unknown mode;",
+`endif
 	"v,0;",
 	"J,Trigger,Thumb,Button 3,Button 4,Button 5,Base 1,Base 2,Base 3;",
 	"jn,A,B,X,Y,L,R,Select,Start;",
@@ -149,7 +158,7 @@ wire [15:0] ioctl_index;
 wire        ioctl_wr;
 wire [26:0] ioctl_addr;
 wire [15:0] ioctl_dout;
-reg         ioctl_wait;
+logic       ioctl_wait;
 
 // hps_io virtual drives.  The slot numbers follow the Main fork's Mac SCSI
 // family layout (support/mac/mac.cpp) so its Toolbox / CD handlers apply:
@@ -235,6 +244,7 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(VDNUM), .BLKSZ(2)) hps_io
 	.ioctl_addr(ioctl_addr),
 	.ioctl_dout(ioctl_dout),
 	.ioctl_wait(ioctl_wait),
+	.ioctl_upload_req(1'b0),
 
 	.sd_lba(sd_lba),
 	.sd_blk_cnt('{scsi_blk_cnt, scsi_blk_cnt, 6'd0, 6'd0, scsi_blk_cnt, 6'd0}),   // the machine's three slots; the rest never transfer
@@ -327,32 +337,34 @@ wire [31:0] pix_c0 = mon_12in ? 32'h00021716 : 32'h00000E0E;
 // until ~84 ms after the FSM has consumed it, so a monitor change presents
 // as a clean blank-and-return.
 reg pix_quiet = 1'b0;
-always @(posedge CLK_50M) begin : pix_reconfig
-	reg [21:0] settle = 22'd0;
-	reg [31:0] c0_cur = 32'h00000E0E;    // = the static 13" config
-	reg [31:0] c0_s1, c0_s2;
-	reg [2:0]  state = 0;
-	c0_s1 <= pix_c0;                     // settle across clk_sys -> CLK_50M
-	c0_s2 <= c0_s1;
-	if (c0_s2 == c0_s1 && c0_s2 != c0_cur) begin
-		settle    <= 22'h3FFFFF;
+// Keep the PLL controller state at module scope. Some simulators apply
+// initializers on block-local registers at every clock edge.
+reg [21:0] pix_settle = 22'd0;
+reg [31:0] pix_c0_cur = 32'h00000E0E;    // = the static 13" config
+reg [31:0] pix_c0_s1 = 32'h00000E0E, pix_c0_s2 = 32'h00000E0E;
+reg [2:0]  pix_state = 0;
+always @(posedge CLK_50M) begin
+	pix_c0_s1 <= pix_c0;                     // settle across clk_sys -> CLK_50M
+	pix_c0_s2 <= pix_c0_s1;
+	if (pix_c0_s2 == pix_c0_s1 && pix_c0_s2 != pix_c0_cur) begin
+		pix_settle <= 22'h3FFFFF;
 		pix_quiet <= 1'b1;
-	end else if (settle != 0) begin
-		settle    <= settle - 1'd1;
+	end else if (pix_settle != 0) begin
+		pix_settle <= pix_settle - 1'd1;
 	end else begin
 		pix_quiet <= 1'b0;
 	end
 	if (!pixcfg_waitrequest) begin
 		pixcfg_write <= 0;
 		if (pll_video_locked) begin
-			if (state) state <= state + 1'd1;
-			case (state)
-				0: if (c0_s2 == c0_s1 && c0_s2 != c0_cur) begin
-						c0_cur <= c0_s2;
-						state  <= 1;
+			if (pix_state) pix_state <= pix_state + 1'd1;
+			case (pix_state)
+				0: if (pix_c0_s2 == pix_c0_s1 && pix_c0_s2 != pix_c0_cur) begin
+						pix_c0_cur <= pix_c0_s2;
+						pix_state  <= 1;
 					end
 				1: begin pixcfg_address <= 0; pixcfg_data <= 0;      pixcfg_write <= 1; end // polled mode
-				3: begin pixcfg_address <= 5; pixcfg_data <= c0_cur; pixcfg_write <= 1; end // C0 counter
+				3: begin pixcfg_address <= 5; pixcfg_data <= pix_c0_cur; pixcfg_write <= 1; end // C0 counter
 				5: begin pixcfg_address <= 2; pixcfg_data <= 0;      pixcfg_write <= 1; end // start
 				default: ;
 			endcase
@@ -389,11 +401,20 @@ reg  rom_loaded = 0;
 reg  dl_d = 0;
 always @(posedge clk_sys) begin
 	dl_d <= ioctl_download;
-	if (dl_d && !ioctl_download && rom_index) rom_loaded <= 1;
+`ifdef MISTER_CHAMELEON96
+    // hps_io advances ioctl_addr past the final halfword at file close.
+    if (ioctl_download && rom_index) rom_loaded <= 0;
+    if (dl_d && !ioctl_download && rom_index && ioctl_addr == 27'h100000) rom_loaded <= 1;
+`else
+    if (dl_d && !ioctl_download && rom_index) rom_loaded <= 1;
+`endif
 end
 
 // ... and, at core start, until the PRAM image has been loaded (below)
 wire reset = RESET | status[0] | buttons[1] | ioctl_download |
+`ifdef MISTER_CHAMELEON96
+             ioctl_wait |
+`endif
              ~rom_loaded | ~pll_locked | ~pram_ready | pram_force_reset;
 
 //////////////////////////////////////////////////////////////////
@@ -601,8 +622,10 @@ wire  [1:0] mem_memsel;
 wire [31:0] mem_rdata;                     // VRAM/ROM reg, or the SDRAM bridge
 wire        mem_ack;
 wire        mem_vram_wp;                   // direct VRAM write (mem_req low)
+`ifndef MISTER_CHAMELEON96
 reg  [31:0] mem_rdata_r;
 reg         mem_ack_r;
+`endif
 
 wire        mem_is_ram  = (mem_memsel == 2'd0);
 wire        mem_is_rom  = (mem_memsel == 2'd1);
@@ -703,7 +726,11 @@ assign osd_pending = ram_cfg != ram_cfg_osd || adb_joy_cfg != adb_joy_mode ||
 wire [11:0] eth_mem_addr;
 wire        eth_mem_rd, eth_mem_we;
 wire [63:0] eth_mem_wdata;
+`ifdef MISTER_CHAMELEON96
+wire        eth_mem_accept;
+`else
 reg         eth_mem_accept = 1'b0;
+`endif
 wire        eth_mem_rvalid;
 
 quadra800 #(.RAM_ADDR_BITS(RAM_ADDR_BITS), .CDROM(CDROM_EN), .SONIC(SONIC_EN)) machine (
@@ -868,6 +895,16 @@ assign UART_TXD = serialOut;
 assign UART_RTS = serialRTS;
 assign UART_DTR = UART_DSR;
 
+`ifdef MISTER_CHAMELEON96
+// The board wrapper leaves USER_IO open. Keep the SCC on the HPS UART.
+assign USER_OUT = 7'h7f;
+wire mt32_midi_rx = 1'b1;
+wire mt32_use = 1'b0;
+wire [15:0] mt32_i2s_l = 0, mt32_i2s_r = 0;
+wire mt32_info_req = 0;
+wire [3:0] mt32_info_disp = 0;
+wire mt32_lcd_en = 0, mt32_lcd_on = 0, mt32_lcd_pix = 0;
+`else
 // MT32-pi on the user port (framework module sys/mt32pi.sv): serial MIDI out
 // on USER_OUT[1] at the SCC's programmed rate, I2S synth audio back on
 // USER_IN[2/4/5], I2C detection/control on USER_IN[0]/[3].  The synth path
@@ -950,6 +987,7 @@ always @(posedge clk_vid) begin
 	end
 end
 
+`endif
 // Video: inside the overlay box the picture is dimmed to its low 6 bits and
 // the LCD text pixel is OR'd into the top 2 (ao486's compositing, verbatim).
 wire [7:0] mac_vga_r, mac_vga_g, mac_vga_b;
@@ -974,14 +1012,55 @@ wire signed [17:0] audio_mix_r = {{2{mac_audio_r[15]}}, mac_audio_r}
                                + {{2{cd_snd_r[15]}}, cd_snd_r}
                                + (mt32_use ? {{2{mt32_i2s_r[15]}}, mt32_i2s_r} : 18'sd0);
 assign AUDIO_L = (audio_mix_l > 18'sd32767)  ?  16'sd32767 :
-                 (audio_mix_l < -18'sd32768) ? -16'sd32768 : audio_mix_l[15:0];
+                 (audio_mix_l < -18'sd32768) ? 16'sh8000 : audio_mix_l[15:0];
 assign AUDIO_R = (audio_mix_r > 18'sd32767)  ?  16'sd32767 :
-                 (audio_mix_r < -18'sd32768) ? -16'sd32768 : audio_mix_r[15:0];
+                 (audio_mix_r < -18'sd32768) ? 16'sh8000 : audio_mix_r[15:0];
 
 assign LED_USER = ioctl_download | (|sd_rd) | (|sd_wr);
 assign LED_DISK = {1'b1, (|sd_rd) | (|sd_wr)};
 
 //////////////////////////////////////////////////////////////////
+`ifdef MISTER_CHAMELEON96
+// No FPGA SDRAM. Keep both optional APS6404L chips deselected.
+assign {PSRAM_CE_N, PSRAM2_CE_N} = 2'b11;
+assign {PSRAM_SCLK, PSRAM2_SCLK} = 2'b00;
+assign {PSRAM_SIO_OE, PSRAM2_SIO_OE, PSRAM_SIO_OUT, PSRAM2_SIO_OUT} = 16'd0;
+assign SDRAM_DQ = 'z;
+assign {SDRAM_CLK, SDRAM_CKE, SDRAM_A, SDRAM_BA} = '0;
+assign {SDRAM_DQML, SDRAM_DQMH, SDRAM_nCS, SDRAM_nWE, SDRAM_nRAS, SDRAM_nCAS} = '1;
+
+wire vram_ack;
+reg [31:0] vram_qa;
+wire [127:0] rom_line;
+wire [19:4] rom_line_tag;
+wire rom_line_valid;
+wire ddr_ack;
+wire [31:0] ddr_rdata;
+assign mem_ack = ddr_ack | vram_ack;
+assign mem_rdata = mem_is_vram ? vram_qa : ddr_rdata;
+assign DDRAM_CLK = clk_sys;
+// No early restart on DDR. The whole line is available alongside ack.
+assign sdr_line_pending = 0;
+assign sdr_line_pending_tag = 0;
+
+quadra_ddr ram1 (
+    .clk(clk_sys), .cold_reset(RESET), .reset(reset),
+    .req(mem_req && !mem_is_vram), .we(mem_write), .rom(mem_is_rom),
+    .addr(mem_addr[26:2]), .be(mem_be), .wdata(mem_wdata),
+    .ack(ddr_ack), .rdata(ddr_rdata),
+    .wp_valid(mem_wp_valid), .wp_addr(mem_wp_addr[26:2]),
+    .wp_be(mem_wp_be), .wp_data(mem_wp_data), .wq_room(sdr_wq_room),
+    .line_valid(sdr_line_valid), .line_tag(sdr_line_tag), .line_data(sdr_line_data),
+    .rom_valid(rom_line_valid), .rom_tag(rom_line_tag), .rom_data(rom_line),
+    .download(ioctl_download && rom_index), .ioctl_wr(ioctl_wr),
+    .ioctl_addr(ioctl_addr), .ioctl_dout(ioctl_dout), .ioctl_wait(ioctl_wait),
+    .eth_addr(eth_mem_addr), .eth_rd(eth_mem_rd), .eth_we(eth_mem_we),
+    .eth_wdata(eth_mem_wdata), .eth_accept(eth_mem_accept), .eth_rvalid(eth_mem_rvalid),
+    .busy(DDRAM_BUSY), .ready(DDRAM_DOUT_READY), .dout(DDRAM_DOUT),
+    .ddr_addr(DDRAM_ADDR), .burstcnt(DDRAM_BURSTCNT), .ddr_be(DDRAM_BE),
+    .din(DDRAM_DIN), .rd(DDRAM_RD), .wr(DDRAM_WE)
+);
+`else
 // SDRAM — the machine's RAM.  ROM stays in DDR3 (it is uploaded once
 // through the ioctl path and read rarely enough that latency is free).
 //
@@ -1044,6 +1123,7 @@ sdram_beat32 sdr
 	.SDRAM_CLK (SDRAM_CLK)
 );
 
+`endif
 //////////////////////////////////////////////////////////////////
 // VRAM — on-chip, true dual port: CPU beats on port A (2-cycle
 // handshake: capture, then deliver), DAFB scanout on port B with the
@@ -1139,6 +1219,12 @@ always @(posedge clk_vid)
 	              vram1[vb_addr], vram0[vb_addr]};
 
 //////////////////////////////////////////////////////////////////
+`ifdef MISTER_CHAMELEON96
+always @(posedge clk_sys) begin
+    if (reset) vram_ph <= 0;
+    else if (mem_req && mem_is_vram) vram_ph <= !vram_ph;
+end
+`else
 // DDR3 bridge — RAM + ROM regions, plus the boot.rom upload path.
 // 64-bit word convention: the machine's 32-bit word at byte address A
 // sits in DDRAM_DOUT[31:0] when A[2]=0 and [63:32] when A[2]=1; the
@@ -1286,4 +1372,5 @@ always @(posedge clk_sys) begin
 	end
 end
 
+`endif
 endmodule

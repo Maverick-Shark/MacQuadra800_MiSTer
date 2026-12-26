@@ -1,5 +1,7 @@
 # MacQuadra800_MiSTer — Macintosh Quadra 800 (MC68040)
 
+> **Chameleon96** — See [board setup, memory requirements and build instructions](CH96.md) before loading this branch. The Quadra requires the 256 MiB DDR reservation. The original DE10-Nano notes follow.
+
 A MiSTer FPGA core (DE10-Nano) for the Apple **Macintosh Quadra 800**
 (codename *Wombat*): an authentic 33 MHz 68040 bus, the AP68040 CPU
 (Adam Polkosnik's core with Alan Steremberg's performance work, vendored in `rtl/ap68040/`), 128 MB of SDRAM main memory,
