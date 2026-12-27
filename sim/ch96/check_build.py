@@ -31,6 +31,14 @@ require(expected == actual and len(expected) == 28 and "Total pins : 28 /" in su
         "Fitted pins differ from the Chameleon96 template")
 print("PASS device, top level and all 28 Chameleon96 pins")
 
+sta = report("sta.rpt")
+for label in ("Illegal Clocks", "Unconstrained Clocks"):
+    require(re.search(rf"; {label} +; 0 +; 0 +;", sta), label + " found or missing report")
+for label in ("Unconstrained Input Ports", "Unconstrained Output Ports"):
+    row = re.search(rf"; {label} +; (\d+) +; (\d+) +;", sta)
+    require(row, "Missing " + label)
+    print(f"{label} (setup/hold) {row[1]}/{row[2]}")
+print("Checking constrained paths only. Board I/O requires hardware verification.")
 timing = report("sta.summary")
 for kind in ("Setup", "Hold", "Recovery", "Removal", "Minimum Pulse Width"):
     paths = re.findall(r"Type +: +(.+?) Model " + kind + r" .*?\nSlack : +(-?[.0-9]+)", timing)

@@ -47,7 +47,9 @@ localparam [28:0] ETH_BASE = 29'h1ff00000 >> 3;
 // Preserve the machine's posted, byte-masked direct writes, including the
 // consecutive halves of an unaligned store. Reserve two slots plus one for
 // a push already in the pipeline. Normal bus writes use the same FIFO.
-(* ramstyle = "MLAB" *) reg [60:0] fifo [0:7];
+// Concurrent read and write addresses only coincide while the FIFO is
+// empty, when the head is ignored. No read-during-write bypass is needed.
+(* ramstyle = "MLAB, no_rw_check" *) reg [60:0] fifo [0:7];
 reg [3:0] head = 0, tail = 0;
 wire [3:0] used = tail - head;
 assign wq_room = used <= 4'd5;
